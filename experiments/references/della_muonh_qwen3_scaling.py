@@ -356,6 +356,15 @@ SYNTH_LABEL = os.environ.get("SYNTH_LABEL", "")
 # must be a multiple of the mixture block (2048 sequences: 16 steps at batch 128). No passes: a component read past its
 # end restarts (the mixture's restart strategy).
 SYNTH_STAGES = os.environ.get("SYNTH_STAGES", "")
+# SYNTH_CAPS (synth-pretrain, owner popup 2026-11-24, the multi-epoch 520m runs that may read only the 130m runs' data):
+# "name:batches,..." keeps the first that many batches of a component's shuffled sequences (max_train_batches; the
+# mixture restarts it at its end), in SYNTH_MIX (in place of the cap its passes give) and in SYNTH_STAGES (which has no
+# passes otherwise). fwe:2479 at batch 256 keeps 634,624 sequences, inside the 634,752 that the 130m baseline reads.
+SYNTH_CAPS = {e.split(":")[0]: int(e.split(":")[1]) for e in os.environ.get("SYNTH_CAPS", "").split(",") if e.strip()}
+
+
+def _cap_name(name: str) -> str:
+    return "fineweb-edu-10B" if name == "fwe" else f"synth/{name}"
 
 
 def _synth_mix_entries() -> list[tuple[str, str, float, float]]:
@@ -413,7 +422,10 @@ def _synth_stage_data(data, batch: int):
         if seq % data.mixture_block_size:
             raise ValueError(f"SYNTH_STAGES step {step}: {seq} sequences is not a multiple of the mixture block {data.mixture_block_size}")
         weight_stages.append((step, {name: ws.get(name, (None, 0.0))[1] for name in components}))   # by step: see above
-    return dataclasses.replace(data, components=components, train_weights=weight_stages, max_train_batches=None)
+    caps = {_cap_name(n): b for n, b in SYNTH_CAPS.items()}
+    if any(n not in components for n in caps):
+        raise ValueError(f"SYNTH_CAPS {SYNTH_CAPS}: every name must be a SYNTH_STAGES component")
+    return dataclasses.replace(data, components=components, train_weights=weight_stages, max_train_batches=caps or None)
 
 
 def _synth_mix_data(data, steps: int):
@@ -433,6 +445,10 @@ def _synth_mix_data(data, steps: int):
         if name not in components:
             components[name] = comp
             weights[name] = 0.0
+    for n, b in SYNTH_CAPS.items():
+        if _cap_name(n) not in components:
+            raise ValueError(f"SYNTH_CAPS {SYNTH_CAPS}: every name must be a SYNTH_MIX component")
+        caps[_cap_name(n)] = b
     return dataclasses.replace(data, components=components, train_weights=weights, max_train_batches=caps or None)
 
 
